@@ -15,16 +15,46 @@ spec = importlib.util.spec_from_file_location("daemon", Path(__file__).parents[1
 d = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(d)
 
-def config(**changes):
-    value = dict(mode="auto", domains=["example.com", "*.example.com", "PRIVATE.EXAMPLE."],
-                 days=[1, 2, 3, 4, 5], start="08:00", end="17:30",
+def config(domains=("example.com",), **changes):
+    """A parsed policy merged with a domain list, as the daemon's run loop builds it."""
+    value = dict(mode="auto", days=[1, 2, 3, 4, 5], start="08:00", end="17:30",
                  schedule_enabled=True, networks=["192.168.1.1|aa:bb:cc:dd:ee:ff"])
     value.update(changes)
-    return d.parse_config(json.dumps(value))
+    return dict(d.parse_config(json.dumps(value)), domains=list(domains))
+
+class Domains(unittest.TestCase):
+    def test_normalize_comments_and_blank_lines(self):
+        raw = b"# blocked\n\nexample.com\n*.example.com  # same suffix\n  PRIVATE.EXAMPLE.\n"
+        self.assertEqual(d.parse_domains(raw), (["example.com", "private.example"], []))
+    def test_invalid_lines_are_skipped_and_reported(self):
+        bad = ["../../etc/passwd", "https://example.com", "com", "foo.local", "a.example port 53", "x.*.com"]
+        domains, errors = d.parse_domains("\n".join(["good.example"] + bad).encode())
+        self.assertEqual(domains, ["good.example"])
+        self.assertEqual(errors, ["domains.txt: ignored invalid line(s) 2, 3, 4, 5, 6, …"])
+    def test_limit(self):
+        raw = "\n".join(f"d{i}.example" for i in range(d.MAX_DOMAINS + 1)).encode()
+        domains, errors = d.parse_domains(raw + b"\nd0.example")
+        self.assertEqual(len(domains), d.MAX_DOMAINS)
+        self.assertEqual(errors, [f"domains.txt: more than {d.MAX_DOMAINS} domains; ignoring the rest"])
+    def test_unreadable_or_missing_file_keeps_previous(self):
+        with tempfile.TemporaryDirectory() as f:
+            path = Path(f)/"domains.txt"
+            self.assertEqual(d.load_domains(path, os.getuid(), ["a.example"]),
+                             (["a.example"], ["Cannot read domains.txt; retaining last valid list"]))
+            self.assertEqual(d.load_domains(path, os.getuid(), None)[0], None)
+            path.symlink_to("/etc/hosts")
+            self.assertEqual(d.load_domains(path, os.getuid(), ["a.example"])[0], ["a.example"])
+            path.unlink()
+            path.write_bytes(b"\xff\xfe")
+            self.assertEqual(d.load_domains(path, os.getuid(), [])[0], [])
+            path.write_text("b.example\n")
+            self.assertEqual(d.load_domains(path, os.getuid(), ["a.example"]), (["b.example"], []))
 
 class Policies(unittest.TestCase):
-    def test_normalize(self):
-        self.assertEqual(config()["domains"], ["example.com", "private.example"])
+    def test_legacy_domains_key_is_ignored(self):
+        legacy = json.dumps(dict(mode="auto", domains=["not a domain"], days=[1], start="08:00",
+                                 end="17:30", schedule_enabled=True, networks=[]))
+        self.assertEqual(d.parse_config(legacy)["mode"], "auto")
     def test_schedule_boundaries(self):
         for hour, minute, expected in [(7, 59, False), (8, 0, True), (17, 29, True), (17, 30, False)]:
             self.assertEqual(d.schedule_active(config(), dt.datetime(2026, 12, 7, hour, minute)), expected)
@@ -43,9 +73,6 @@ class Policies(unittest.TestCase):
         self.assertFalse(d.desired(config(mode="off"), now, None)[0])
         self.assertTrue(d.desired(config(mode="always"), dt.datetime(2026, 12, 12), None)[0])
     def test_invalid(self):
-        for value in ["../../etc/passwd", "https://example.com", "com", "foo.local", "a.example\nport 53", "x.*.com"]:
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                config(domains=[value])
         with self.assertRaises(ValueError):
             config(start="25:00")
         with self.assertRaises(ValueError):

@@ -67,8 +67,24 @@ sudo install -o root -g wheel -m 644 "$WORK/owner" "$BASE/.sfw-mode-install"
 sudo install -d -o "$USER_ID" -g "$(id -g)" -m 700 "$BASE/config"
 if [[ ! -e "$BASE/config/policy.json" ]]; then
   (umask 077; cat > "$BASE/config/policy.json" <<'JSON'
-{"mode":"auto","domains":[],"days":[1,2,3,4,5],"start":"08:00","end":"17:30","schedule_enabled":true,"networks":[]}
+{"mode":"auto","days":[1,2,3,4,5],"start":"08:00","end":"17:30","schedule_enabled":true,"networks":[]}
 JSON
+)
+fi
+# Domains live in their own text file; carry over the list from a 0.1 policy.json.
+if [[ ! -e "$BASE/config/domains.txt" ]]; then
+  (umask 077; "$PYTHON" -I - "$BASE/config/policy.json" > "$BASE/config/domains.txt" <<'PY'
+import json, sys
+print("# SFW Mode blocked domains")
+print("# One domain per line; each includes all its subdomains. Text after # is ignored.")
+try:
+    legacy = json.load(open(sys.argv[1])).get("domains", [])
+except (OSError, ValueError, AttributeError):
+    legacy = []
+for domain in legacy if isinstance(legacy, list) else []:
+    if isinstance(domain, str) and domain.strip() and "\n" not in domain:
+        print(domain.strip())
+PY
 )
 fi
 sudo launchctl bootout "system/$LABEL" 2>/dev/null || true

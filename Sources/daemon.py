@@ -19,6 +19,7 @@ RESOLVERS = Path("/etc/resolver")
 MARKER = "# Managed by SFW Mode v1\n"
 PORT = 15353
 MAX_CONFIG = 65536
+MAX_DOMAINS = 200
 DOMAIN = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 MAC = re.compile(r"(?:[0-9a-f]{1,2}:){5}[0-9a-f]{1,2}\Z")
@@ -30,17 +31,6 @@ def parse_config(raw):
     mode = cfg.get("mode")
     if mode not in ("auto", "always", "off"):
         raise ValueError("Invalid mode")
-    domains = cfg.get("domains")
-    if not isinstance(domains, list) or len(domains) > 200:
-        raise ValueError("Maximum 200 domains")
-    clean = set()
-    for domain in domains:
-        if not isinstance(domain, str):
-            raise ValueError("Invalid domain")
-        domain = domain.strip().lower().removeprefix("*.").rstrip(".")
-        if not DOMAIN.fullmatch(domain) or domain.endswith((".local", ".localhost")):
-            raise ValueError("Use valid fully qualified ASCII domains; .local is unsupported")
-        clean.add(domain)
     days = cfg.get("days")
     if not isinstance(days, list) or any(type(d) is not int or not 1 <= d <= 7 for d in days):
         raise ValueError("Invalid weekdays")
@@ -57,8 +47,30 @@ def parse_config(raw):
         for n in networks
     ):
         raise ValueError("Invalid network fingerprints")
-    cfg["domains"] = sorted(clean)
     return cfg
+
+def parse_domains(raw):
+    """Parse domains.txt: one domain per line, '#' starts a comment.
+
+    Invalid lines are skipped and reported rather than rejecting the file, so one typo
+    in a hand-edited list does not stop the other domains from being blocked.
+    Returns (sorted domains, errors).
+    """
+    clean, invalid, errors = set(), [], []
+    for number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+        domain = line.split("#", 1)[0].strip().lower().removeprefix("*.").rstrip(".")
+        if not domain:
+            continue
+        if not DOMAIN.fullmatch(domain) or domain.endswith((".local", ".localhost")):
+            invalid.append(str(number))
+        elif len(clean) < MAX_DOMAINS or domain in clean:
+            clean.add(domain)
+        else:
+            errors = [f"domains.txt: more than {MAX_DOMAINS} domains; ignoring the rest"]
+    if invalid:
+        errors.insert(0, "domains.txt: ignored invalid line(s) " + ", ".join(invalid[:5]) +
+                      (", …" if len(invalid) > 5 else ""))
+    return sorted(clean), errors
 
 def schedule_active(cfg, now):
     if not cfg["schedule_enabled"]:
@@ -103,7 +115,7 @@ def network_fingerprint():
         pass
     return None
 
-def read_config(path, uid):
+def read_owned(path, uid):
     # Never follow a user-controlled symlink or read a device/FIFO as root.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as f:
@@ -113,7 +125,10 @@ def read_config(path, uid):
         raw = f.read(MAX_CONFIG + 1)
         if len(raw) > MAX_CONFIG:
             raise ValueError("Configuration too large")
-        return parse_config(raw)
+        return raw
+
+def read_config(path, uid):
+    return parse_config(read_owned(path, uid))
 
 def response(packet):
     """Return an NXDOMAIN response for a single ordinary DNS question."""
@@ -321,6 +336,16 @@ def load_policy(path, uid, previous):
             return previous, "Cannot read policy; retaining last valid policy"
         return None, "Cannot read policy; keeping current resolvers"
 
+def load_domains(path, uid, previous):
+    """Return (domains, errors). An unreadable or missing file keeps the previous list,
+    so an editor's non-atomic save cannot briefly unblock everything; with no previous
+    list (first boot) it returns None, which keeps the installed resolvers."""
+    try:
+        return parse_domains(read_owned(path, uid))
+    except Exception:
+        return previous, ["Cannot read domains.txt; " + (
+            "retaining last valid list" if previous is not None else "keeping current resolvers")]
+
 def evaluate(cfg, net, now, directory=RESOLVERS):
     """Apply the policy to the resolver directory; return (active, reason, errors, changed)."""
     reason = "Policy unavailable"
@@ -338,19 +363,22 @@ def evaluate(cfg, net, now, directory=RESOLVERS):
 def run(uid):
     dns = DNS(PORT)
     dns.start()
-    cfg = None
+    cfg = domains = None
     after_change = Flusher()
     while True:
         if not dns.alive():
             os._exit(1)  # launchd (KeepAlive) restarts the daemon with fresh sockets
         try:
             cfg, error = load_policy(BASE / "config" / "policy.json", uid, cfg)
+            domains, domain_errors = load_domains(BASE / "config" / "domains.txt", uid, domains)
+            policy = dict(cfg, domains=domains) if cfg and domains is not None else None
             net = network_fingerprint()
-            active, reason, errors, changed = evaluate(cfg, net, dt.datetime.now())
+            active, reason, errors, changed = evaluate(policy, net, dt.datetime.now())
             after_change(changed)
             write_status(BASE, uid, {"updated": time.time(), "active": sorted(active),
+                                    "configured": None if domains is None else len(domains),
                                     "reason": reason, "network": net,
-                                    "errors": ([error] if error else []) + errors})
+                                    "errors": ([error] if error else []) + domain_errors + errors})
         except Exception:
             # Never let one failed cycle (e.g. a full disk) stop enforcement. The UI
             # reports the resulting stale status.json as a warning.

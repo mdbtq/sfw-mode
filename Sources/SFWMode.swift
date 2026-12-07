@@ -4,14 +4,13 @@ import ServiceManagement
 
 struct Policy: Codable, Equatable {
     var mode = "auto"
-    var domains: [String] = []
     var days = [1, 2, 3, 4, 5]
     var start = "08:00"
     var end = "17:30"
     var scheduleEnabled = true
     var networks: [String] = []
     enum CodingKeys: String, CodingKey {
-        case mode, domains, days, start, end, networks
+        case mode, days, start, end, networks
         case scheduleEnabled = "schedule_enabled"
     }
 }
@@ -19,6 +18,7 @@ struct Policy: Codable, Equatable {
 struct ServiceStatus: Codable {
     let updated: Double
     let active: [String]
+    let configured: Int?
     let reason: String
     let network: String?
     let errors: [String]
@@ -28,8 +28,8 @@ struct ServiceStatus: Codable {
 @MainActor
 final class Model: ObservableObject {
     private let base = URL(fileURLWithPath: "/Library/Application Support/SFW Mode")
+    var domainsFile: URL { base.appendingPathComponent("config/domains.txt") }
     @Published var policy = Policy()
-    @Published var domains = ""
     @Published var status: ServiceStatus?
     @Published var message = ""
     @Published var loginEnabled = false
@@ -48,7 +48,6 @@ final class Model: ObservableObject {
         let path = base.appendingPathComponent("config/policy.json")
         do {
             policy = try JSONDecoder().decode(Policy.self, from: Data(contentsOf: path))
-            domains = policy.domains.joined(separator: "\n")
             installed = true
         } catch {
             installed = false
@@ -75,29 +74,18 @@ final class Model: ObservableObject {
 
     func save() {
         guard installed else { message = "Install the service first."; return }
-        var candidate = policy
-        let values = domains.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-            .filter { !$0.isEmpty }
-            .map { $0.hasPrefix("*.") ? String($0.dropFirst(2)) : $0 }
-            .map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }
-        let pattern = #"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"#
-        guard values.count <= 200, values.allSatisfy({
-            matches($0, pattern) && !$0.hasSuffix(".local") && !$0.hasSuffix(".localhost")
-        }) else { message = "Enter up to 200 valid domain names, one per line. No URLs or .local names."; return }
+        let candidate = policy
         guard matches(candidate.start, #"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"#),
               matches(candidate.end, #"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"#),
               !candidate.scheduleEnabled || candidate.start != candidate.end else {
             message = "Use HH:mm and different start/end times."
             return
         }
-        candidate.domains = Array(Set(values)).sorted()
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(candidate).write(to: base.appendingPathComponent("config/policy.json"), options: .atomic)
             policy = candidate
-            domains = candidate.domains.joined(separator: "\n")
             message = "Saved. The service will evaluate your policy shortly."
         } catch {
             message = "Could not save: \(error.localizedDescription)"
@@ -119,6 +107,22 @@ final class Model: ObservableObject {
         } catch {
             message = "Could not change mode: \(error.localizedDescription)"
         }
+    }
+
+    /// Open the domain list in the default text editor, creating it if it was removed.
+    /// The daemon rereads the file every few seconds, so saving it in the editor is enough.
+    func openDomains() {
+        guard installed else { return }
+        if !FileManager.default.fileExists(atPath: domainsFile.path) {
+            let template = "# SFW Mode blocked domains\n# One domain per line; each includes all its subdomains. Text after # is ignored.\n"
+            do {
+                try Data(template.utf8).write(to: domainsFile, options: .withoutOverwriting)
+            } catch {
+                message = "Could not create domains.txt: \(error.localizedDescription)"
+                return
+            }
+        }
+        NSWorkspace.shared.open(domainsFile)
     }
 
     func addNetwork() {
@@ -175,12 +179,18 @@ struct Panel: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Blocked domains").font(.subheadline.weight(.semibold))
-                    TextEditor(text: $model.domains)
-                        .font(.system(.body, design: .monospaced))
-                        .frame(height: 100)
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.25)))
-                    Text("One domain per line. Includes all subdomains.")
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Blocked domains").font(.subheadline.weight(.semibold))
+                            if let status = model.status, status.fresh, let count = status.configured {
+                                Text("\(count) in domains.txt").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button("Edit Domains…", action: model.openDomains)
+                            .help(model.domainsFile.path)
+                    }
+                    Text("Changes apply within seconds of saving the file.")
                         .font(.caption).foregroundStyle(.secondary)
 
                     Toggle("Schedule", isOn: $model.policy.scheduleEnabled).font(.subheadline.weight(.semibold))
@@ -233,7 +243,7 @@ struct Panel: View {
             }
             // A MenuBarExtra window sizes to its content, and a ScrollView with only a
             // maximum height collapses to zero there; give it a fixed height instead.
-            .frame(height: 420)
+            .frame(height: 340)
             HStack {
                 Button("Reload", action: model.load)
                 Spacer()

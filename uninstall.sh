@@ -15,12 +15,16 @@ wait_for_bootout() {
 if [[ ! -f "$BASE/.sfw-mode-install" || "$(cat "$BASE/.sfw-mode-install")" != "$(id -u)" ]]; then
   echo "No matching installation for this user." >&2; exit 1
 fi
-# Preserve the user's policy in a private backup.
+# Preserve the user's policy and domain list in private backups.
 BACKUP=""
-if [[ -f "$BASE/config/policy.json" ]]; then
-  BACKUP="$HOME/SFW-Mode-policy-$(date +%Y%m%d-%H%M%S).json"
-  (umask 077; cp "$BASE/config/policy.json" "$BACKUP")
-fi
+STAMP="$(date +%Y%m%d-%H%M%S)"
+for FILE in policy.json domains.txt; do
+  if [[ -f "$BASE/config/$FILE" ]]; then
+    COPY="$HOME/SFW-Mode-$STAMP-$FILE"
+    (umask 077; cp "$BASE/config/$FILE" "$COPY")
+    BACKUP="${BACKUP:+$BACKUP, }$COPY"
+  fi
+done
 sudo -v
 sudo launchctl bootout "system/$LABEL" 2>/dev/null || true
 if ! wait_for_bootout; then
@@ -37,4 +41,4 @@ if [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/In
   sudo rm -rf "$APP"
 fi
 sudo rm -rf "$BASE"
-echo "Uninstalled.${BACKUP:+ Policy backup: $BACKUP}"
+echo "Uninstalled.${BACKUP:+ Backups: $BACKUP}"
