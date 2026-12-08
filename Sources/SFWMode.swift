@@ -55,6 +55,9 @@ final class Model: ObservableObject {
     @Published var installed = false
     /// The current Wi-Fi name; macOS only reveals it once the app has Location Services access.
     @Published var wifiName: String?
+    /// Which panel sections are expanded; kept here, in memory only, so it survives closing the panel.
+    @Published var scheduleExpanded = false
+    @Published var networksExpanded = false
     private let location = CLLocationManager()
     private var timer: Timer?
 
@@ -92,6 +95,45 @@ final class Model: ObservableObject {
     func name(of network: String) -> Binding<String> {
         Binding(get: { self.policy.networkNames[network, default: ""] },
                 set: { self.policy.networkNames[network] = String($0.prefix(64)) })
+    }
+
+    /// The saved name of a network, or nil when it has none.
+    func displayName(of network: String) -> String? {
+        let name = policy.networkNames[network, default: ""].trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+
+    /// The gateway fingerprint the service currently sees, if its status is fresh.
+    var currentNetwork: String? { status?.fresh == true ? status?.network : nil }
+
+    /// One line for the collapsed Schedule section, e.g. "Mon–Fri · 08:00–17:30".
+    var scheduleSummary: String {
+        guard policy.scheduleEnabled else { return "Off" }
+        guard !policy.days.isEmpty else { return "No days" }
+        return "\(dayRanges) · \(policy.start)–\(policy.end)"
+    }
+
+    /// Days 1 (Monday) to 7 (Sunday), with runs of three or more joined as a range.
+    private var dayRanges: String {
+        if policy.days.count == 7 { return "Every day" }
+        let symbols = Calendar.current.shortWeekdaySymbols
+        var runs: [[Int]] = []
+        for day in policy.days.sorted() {
+            if let last = runs.last?.last, day == last + 1 { runs[runs.count - 1].append(day) }
+            else { runs.append([day]) }
+        }
+        return runs.flatMap { run -> [String] in
+            let names = run.map { symbols[$0 % 7] }
+            return run.count > 2 ? ["\(names[0])–\(names[names.count - 1])"] : names
+        }.joined(separator: ", ")
+    }
+
+    /// One line for the collapsed Networks section, e.g. "2 saved · Office, Home".
+    var networksSummary: String {
+        guard !policy.networks.isEmpty else { return "None" }
+        let count = "\(policy.networks.count) saved"
+        let names = policy.networks.compactMap(displayName(of:))
+        return names.isEmpty ? count : "\(count) · \(names.joined(separator: ", "))"
     }
 
     var icon: String {
@@ -215,15 +257,22 @@ final class Model: ObservableObject {
         NSWorkspace.shared.open(domainsFile)
     }
 
-    func addNetwork() {
-        guard let status, status.fresh, let network = status.network else { return }
+    /// Add the current network; returns its fingerprint when it was added.
+    @discardableResult
+    func addNetwork() -> String? {
+        guard let network = currentNetwork else { return nil }
         if location.authorizationStatus == .notDetermined {
             location.requestWhenInUseAuthorization()
         }
-        if !policy.networks.contains(network) && policy.networks.count < 30 {
-            policy.networks.append(network)
-            policy.networkNames[network] = wifiName ?? ""
-        }
+        guard !policy.networks.contains(network), policy.networks.count < 30 else { return nil }
+        policy.networks.append(network)
+        policy.networkNames[network] = wifiName ?? ""
+        return network
+    }
+
+    func removeNetwork(_ network: String) {
+        policy.networks.removeAll { $0 == network }
+        policy.networkNames[network] = nil
     }
 
     func setLogin(_ enabled: Bool) {
@@ -239,6 +288,9 @@ final class Model: ObservableObject {
 
 struct Panel: View {
     @ObservedObject var model: Model
+    /// The saved network whose name is being edited; only that row shows a text field.
+    @State private var editingNetwork: String?
+    @FocusState private var focusedNetwork: String?
     private let weekdays = ["M", "T", "W", "T", "F", "S", "S"]
 
     var body: some View {
@@ -271,79 +323,29 @@ struct Panel: View {
                 }
             }.disabled(!model.installed)
 
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Blocked domains").font(.subheadline.weight(.semibold))
-                            if let status = model.status, status.fresh, let count = status.configured {
-                                Text("\(count) in domains.txt").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
+            VStack(spacing: 8) {
+                Card {
+                    HStack(spacing: 8) {
+                        SectionIcon(symbol: "list.bullet")
+                        Text("Blocked Domains")
+                        Spacer(minLength: 8)
                         Button("Edit Domains…", action: model.openDomains)
-                            .help(model.domainsFile.path)
+                            .controlSize(.small)
+                            .help(domainsHelp)
                     }
-                    Text("Changes apply within seconds of saving the file.")
-                        .font(.caption).foregroundStyle(.secondary)
-
-                    Toggle("Schedule", isOn: $model.policy.scheduleEnabled).font(.subheadline.weight(.semibold))
-                    if model.policy.scheduleEnabled {
-                        HStack(spacing: 4) {
-                            ForEach(1...7, id: \.self) { day in
-                                let selected = model.policy.days.contains(day)
-                                Button {
-                                    if selected { model.policy.days.removeAll { $0 == day } }
-                                    else { model.policy.days.append(day); model.policy.days.sort() }
-                                } label: {
-                                    Text(weekdays[day - 1]).frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.bordered)
-                                .tint(selected ? .accentColor : .secondary)
-                                .background(selected ? Color.accentColor.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-                                .accessibilityLabel(Calendar.current.weekdaySymbols[(day % 7)])
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                            }
-                        }
-                        HStack {
-                            TextField("Start", text: $model.policy.start).frame(width: 80)
-                            Text("to").foregroundStyle(.secondary)
-                            TextField("End", text: $model.policy.end).frame(width: 80)
-                            Spacer()
-                            Text("24-hour time").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Divider()
-                    Text("Networks").font(.subheadline.weight(.semibold))
-                    Text("Current: " + [model.wifiName, model.status?.fresh == true ? (model.status?.network ?? "Unknown") : "Unknown"]
-                        .compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption.monospaced()).foregroundStyle(.secondary)
-                    ForEach(model.policy.networks, id: \.self) { network in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                TextField("Name, e.g. Office", text: model.name(of: network))
-                                Text(network).font(.caption.monospaced()).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button(role: .destructive) {
-                                model.policy.networks.removeAll { $0 == network }
-                                model.policy.networkNames[network] = nil
-                            } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
-                            .accessibilityLabel("Remove network")
-                        }
-                    }
-                    Button("Add Current Network", action: model.addNetwork)
-                        .disabled(model.status?.fresh != true || model.status?.network == nil)
-                    Text("Follow Schedule blocks when the schedule OR a saved gateway matches.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    .frame(minHeight: 20)
                 }
-                .padding(.trailing, 2)
-                .disabled(!model.installed)
+                DisclosureCard(title: "Schedule", symbol: "calendar", summary: model.scheduleSummary,
+                               isExpanded: $model.scheduleExpanded, isOn: $model.policy.scheduleEnabled) {
+                    schedule
+                }
+                DisclosureCard(title: "Networks", symbol: "network", summary: model.networksSummary,
+                               isExpanded: $model.networksExpanded) {
+                    networks
+                }
             }
-            // A MenuBarExtra window sizes to its content, and a ScrollView with only a
-            // maximum height collapses to zero there; give it a fixed height instead.
-            .frame(height: 340)
+            .disabled(!model.installed)
+
             HStack {
                 Button("Reload", action: model.load)
                 Spacer()
@@ -358,12 +360,244 @@ struct Panel: View {
                     .toggleStyle(.checkbox)
                 Spacer()
                 Button("Quit") { NSApplication.shared.terminate(nil) }
-            }.font(.caption)
-            Text("DNS-only. Quitting the menu bar does not pause blocking.")
-                .font(.caption2).foregroundStyle(.secondary)
+                    .help("DNS-only. Quitting the menu bar does not pause blocking.")
+            }
+            .controlSize(.small)
         }
         .padding(16)
         .frame(width: 350)
+        // Leaving the name field (e.g. tabbing to another control) confirms the edit, like Return does.
+        .onChange(of: focusedNetwork) { [previous = focusedNetwork] focused in
+            if let previous, previous == editingNetwork, focused != previous { editingNetwork = nil }
+        }
+    }
+
+    private var domainsHelp: String {
+        guard let status = model.status, status.fresh, let count = status.configured else { return model.domainsFile.path }
+        return "\(count) domain(s) in \(model.domainsFile.path)"
+    }
+
+    private var schedule: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                ForEach(1...7, id: \.self) { day in
+                    let selected = model.policy.days.contains(day)
+                    let button = Button {
+                        if selected { model.policy.days.removeAll { $0 == day } }
+                        else { model.policy.days.append(day); model.policy.days.sort() }
+                    } label: {
+                        Text(weekdays[day - 1]).frame(maxWidth: .infinity)
+                    }
+                    Group {
+                        if selected { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
+                    }
+                    .accessibilityLabel(Calendar.current.weekdaySymbols[(day % 7)])
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            HStack(spacing: 6) {
+                Text("Hours").foregroundStyle(.secondary)
+                Spacer()
+                TextField("Start", text: $model.policy.start).frame(width: 56)
+                Text("–").foregroundStyle(.secondary)
+                TextField("End", text: $model.policy.end).frame(width: 56)
+            }
+            .font(.body.monospacedDigit())
+            .multilineTextAlignment(.center)
+            .help("24-hour time, e.g. 08:00 to 17:30. An end before the start runs overnight.")
+        }
+        // Keep the days and hours visible but inert while the schedule is off.
+        .disabled(!model.policy.scheduleEnabled)
+    }
+
+    private var networks: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if model.policy.networks.isEmpty {
+                Text("Follow Schedule also blocks while you are on a saved network.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                networkList
+            }
+            Button {
+                // Without a known Wi-Fi name, open the new row for naming straight away.
+                if let added = model.addNetwork(), model.displayName(of: added) == nil { editingNetwork = added }
+            } label: {
+                Label("Add Current Network", systemImage: "plus")
+            }
+            .controlSize(.small)
+            .disabled(addNetworkUnavailable != nil)
+            .help(addNetworkUnavailable ?? addNetworkHelp)
+        }
+    }
+
+    /// Why the current network cannot be added, or nil when it can.
+    private var addNetworkUnavailable: String? {
+        guard let current = model.currentNetwork else { return "No network detected." }
+        if model.policy.networks.contains(current) { return "The current network is already saved." }
+        if model.policy.networks.count >= 30 { return "You can save up to 30 networks." }
+        return nil
+    }
+
+    private var addNetworkHelp: String {
+        "Add " + [model.wifiName, model.currentNetwork].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// A MenuBarExtra window sizes to its content, and a ScrollView with only a maximum
+    /// height collapses to zero there; so short lists render inline and long ones get a fixed height.
+    @ViewBuilder private var networkList: some View {
+        let rows = VStack(alignment: .leading, spacing: 8) {
+            ForEach(model.policy.networks, id: \.self) { network in
+                networkRow(network).id(network)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if model.policy.networks.count > 5 {
+            ScrollViewReader { proxy in
+                ScrollView { rows }
+                    .frame(height: 180)
+                    .onChange(of: editingNetwork) { network in
+                        if let network { proxy.scrollTo(network) }
+                    }
+            }
+        } else {
+            rows
+        }
+    }
+
+    @ViewBuilder private func networkRow(_ network: String) -> some View {
+        let name = model.displayName(of: network)
+        if editingNetwork == network {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    TextField("Name, e.g. Office", text: model.name(of: network))
+                        .textFieldStyle(.roundedBorder)
+                        .focused($focusedNetwork, equals: network)
+                        .onSubmit { editingNetwork = nil }
+                        .onAppear { DispatchQueue.main.async { focusedNetwork = network } }
+                    Button { editingNetwork = nil } label: {
+                        Label("Done", systemImage: "checkmark.circle.fill")
+                    }
+                    .help("Done")
+                    Button(role: .destructive) { remove(network) } label: {
+                        Label("Remove Network", systemImage: "trash")
+                    }
+                    .help("Remove network")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                Fingerprint(network: network)
+            }
+        } else {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name ?? "Unnamed network")
+                        .foregroundStyle(name == nil ? HierarchicalShapeStyle.secondary : .primary)
+                        .lineLimit(1)
+                    Fingerprint(network: network)
+                }
+                Spacer(minLength: 8)
+                if network == model.currentNetwork {
+                    Text("Current").font(.caption).foregroundStyle(.secondary)
+                }
+                Button { editingNetwork = network } label: {
+                    Label("Rename \(name ?? "network")", systemImage: "pencil")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Rename")
+            }
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button("Rename") { editingNetwork = network }
+                Button("Remove", role: .destructive) { remove(network) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityAction(named: "Remove Network") { remove(network) }
+        }
+    }
+
+    private func remove(_ network: String) {
+        if editingNetwork == network { editingNetwork = nil }
+        model.removeNetwork(network)
+    }
+}
+
+/// A rounded group, in the spirit of System Settings and Control Center.
+private struct Card<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.07)))
+    }
+}
+
+/// A card whose header shows a one-line summary and expands to the full controls.
+private struct DisclosureCard<Content: View>: View {
+    let title: String
+    let symbol: String
+    let summary: String
+    @Binding var isExpanded: Bool
+    /// An optional switch at the end of the header, reachable while collapsed.
+    var isOn: Binding<Bool>?
+    @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Card {
+            HStack(spacing: 8) {
+                Button { isExpanded.toggle() } label: {
+                    HStack(spacing: 8) {
+                        SectionIcon(symbol: symbol)
+                        Text(title).fixedSize()
+                        Spacer(minLength: 8)
+                        Text(summary).foregroundStyle(.secondary).lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isExpanded)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityValue(summary)
+                .accessibilityHint(isExpanded ? "Collapses the section." : "Expands the section.")
+                if let isOn {
+                    Toggle("Use \(title)", isOn: isOn)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .labelsHidden()
+                }
+            }
+            .frame(minHeight: 20)
+            if isExpanded {
+                content().padding(.top, 10)
+            }
+        }
+    }
+}
+
+private struct SectionIcon: View {
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 16)
+    }
+}
+
+private struct Fingerprint: View {
+    let network: String
+
+    var body: some View {
+        Text(network).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1)
     }
 }
 
