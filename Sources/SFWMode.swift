@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import AppKit
 import ServiceManagement
 import CoreLocation
@@ -60,6 +61,9 @@ final class Model: ObservableObject {
     @Published var networksExpanded = false
     private let location = CLLocationManager()
     private var timer: Timer?
+    /// The policy as last read from or written to disk; autosave skips a policy equal to it.
+    private var savedPolicy: Policy?
+    private var autosave: AnyCancellable?
 
     init() {
         load()
@@ -67,12 +71,16 @@ final class Model: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+        // Every edit saves itself once typing pauses, so a half-typed time is not reported as an error.
+        autosave = $policy.debounce(for: .milliseconds(800), scheduler: RunLoop.main)
+            .sink { [weak self] policy in self?.save(policy) }
     }
 
     func load() {
         let path = base.appendingPathComponent("config/policy.json")
         do {
             policy = try JSONDecoder().decode(Policy.self, from: Data(contentsOf: path))
+            savedPolicy = policy
             installed = true
         } catch {
             installed = false
@@ -204,28 +212,37 @@ final class Model: ObservableObject {
         value.range(of: expression, options: .regularExpression) != nil
     }
 
-    func save() {
-        guard installed else { message = "Install the service first."; return }
-        let candidate = policy
+    private static let invalidTimes = "Not saved: use HH:mm and different start and end times."
+
+    /// Save any pending edit at once, e.g. before quitting.
+    func saveNow() { save(policy) }
+
+    private func save(_ candidate: Policy) {
+        guard installed else { return }
+        guard candidate != savedPolicy else {
+            // Undoing an invalid edit leaves nothing to save, but the warning about it no longer applies.
+            if message == Self.invalidTimes { message = "" }
+            return
+        }
         guard matches(candidate.start, #"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"#),
               matches(candidate.end, #"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"#),
               !candidate.scheduleEnabled || candidate.start != candidate.end else {
-            message = "Use HH:mm and different start/end times."
+            message = Self.invalidTimes
             return
         }
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(candidate).write(to: base.appendingPathComponent("config/policy.json"), options: .atomic)
-            policy = candidate
-            message = "Saved. The service will evaluate your policy shortly."
+            savedPolicy = candidate
+            message = ""
         } catch {
             message = "Could not save: \(error.localizedDescription)"
         }
     }
 
     func changeMode(_ mode: String) {
-        // Mode changes must not silently save an unfinished edit.
+        // Switch at once, without waiting for autosave, and without an invalid edit (e.g. a bad time) holding it up.
         guard installed else { return }
         let path = base.appendingPathComponent("config/policy.json")
         do {
@@ -234,8 +251,8 @@ final class Model: ObservableObject {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(saved).write(to: path, options: .atomic)
+            savedPolicy = saved
             policy.mode = mode
-            message = "Mode saved. Waiting for the service."
         } catch {
             message = "Could not change mode: \(error.localizedDescription)"
         }
@@ -346,11 +363,6 @@ struct Panel: View {
             }
             .disabled(!model.installed)
 
-            HStack {
-                Button("Reload", action: model.load)
-                Spacer()
-                Button("Save Policy", action: model.save).buttonStyle(.borderedProminent).disabled(!model.installed)
-            }
             if !model.message.isEmpty {
                 Text(model.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -359,7 +371,10 @@ struct Panel: View {
                 Toggle("Open at Login", isOn: Binding(get: { model.loginEnabled }, set: { model.setLogin($0) }))
                     .toggleStyle(.checkbox)
                 Spacer()
-                Button("Quit") { NSApplication.shared.terminate(nil) }
+                Button("Quit") {
+                    model.saveNow()
+                    NSApplication.shared.terminate(nil)
+                }
                     .help("DNS-only. Quitting the menu bar does not pause blocking.")
             }
             .controlSize(.small)
