@@ -380,7 +380,8 @@ struct Panel: View {
             .controlSize(.small)
         }
         .padding(16)
-        .frame(width: 350)
+        // Wide enough for a full schedule summary and a network's name and fingerprint on one line.
+        .frame(width: 420)
         // Leaving the name field (e.g. tabbing to another control) confirms the edit, like Return does.
         .onChange(of: focusedNetwork) { [previous = focusedNetwork] focused in
             if let previous, previous == editingNetwork, focused != previous { editingNetwork = nil }
@@ -504,13 +505,12 @@ struct Panel: View {
                 Fingerprint(network: network)
             }
         } else {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(name ?? "Unnamed network")
-                        .foregroundStyle(name == nil ? HierarchicalShapeStyle.secondary : .primary)
-                        .lineLimit(1)
-                    Fingerprint(network: network)
-                }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // A long name truncates; the fingerprint always shows in full.
+                Text(name ?? "Unnamed network")
+                    .foregroundStyle(name == nil ? HierarchicalShapeStyle.secondary : .primary)
+                    .lineLimit(1)
+                Fingerprint(network: network).fixedSize()
                 Spacer(minLength: 8)
                 if network == model.currentNetwork {
                     Text("Current").font(.caption).foregroundStyle(.secondary)
