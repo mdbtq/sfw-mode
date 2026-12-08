@@ -6,9 +6,9 @@ A local macOS menu bar utility that keeps chosen domains unreachable during work
 
 ## What it does
 
-- **Automatic:** block configured domains when the schedule OR a saved network fingerprint matches.
-- **Always:** block them regardless of schedule or network.
-- **Paused:** remove SFW Mode's scoped resolver entries.
+- **Follow Schedule:** block configured domains when the schedule OR a saved network fingerprint matches.
+- **Block Always:** block them regardless of schedule or network.
+- **Pause Blocking:** remove SFW Mode's scoped resolver entries.
 - Configure weekdays, local 24-hour time and overnight schedules in the menu bar; keep the domain suffixes in a plain text file.
 - Add the current default gateway fingerprint from the menu bar. This works with Wi-Fi or wired Ethernet when IPv4 and the gateway's MAC are visible in the system's routing/ARP cache.
 - Continue running the policy when the menu bar app is closed, the user logs out or the Mac restarts.
@@ -43,7 +43,7 @@ Run the install script as your ordinary macOS user, not as root. It compiles Swi
 
 The installer uses the root-owned Apple CLT Python interpreter, not your Homebrew or virtualenv Python. If you only have full Xcode installed and lack separate CLT Python, install the Command Line Tools first. Re-running installation for the same account preserves the existing policy and domain list; it replaces the app and service. Upgrading from 0.1 moves the domains from the policy into `domains.txt`. A single local account controls the machine-wide policy.
 
-Click the eye in the menu bar, click **Edit Domains…** to add domains (see below), choose days and time, optionally add the current network, and click **Save Policy**. Switch modes directly using the segmented control. Changes are evaluated on the daemon's next polling cycle (normally several seconds). Enable **Open at Login** if desired. Quitting only closes the UI.
+Click the eye in the menu bar, click **Edit Domains…** to add domains (see below), choose days and time, optionally add the current network, and click **Save Policy**. The top of the panel says whether domains are blocked right now and why; the two buttons below it switch to the other modes. Changes are evaluated on the daemon's next polling cycle (normally several seconds). Enable **Open at Login** if desired. Quitting only closes the UI.
 
 ## Blocked domains file
 
@@ -62,7 +62,7 @@ example.com          # also blocks www.example.com and every other subdomain
 
 ## Verification — before adding private domains
 
-1. On a trusted network, add `example.com` to `domains.txt`, save the file, switch to **Always**, then wait for one scoped resolver to appear in the menu bar.
+1. On a trusted network, add `example.com` to `domains.txt`, save the file, click **Block Always**, then wait for the panel to show **Blocking 1 domain(s)**.
 2. Inspect the OS DNS configuration:
 
    ```bash
@@ -86,8 +86,8 @@ example.com          # also blocks www.example.com and every other subdomain
    dscacheutil -q host -a name www.example.com
    ```
 
-   Expect no address while Always is active. Verify an unrelated domain still works. Switch to Paused, wait for the active resolver count to become zero and repeat; normal resolution should return.
-5. Verify Automatic mode across schedule transitions, sleep/wake and network changes with a harmless test domain. If these fail, do not assume filtering is working.
+   Expect no address while Block Always is active. Verify an unrelated domain still works. Click **Pause Blocking**, wait for the panel to show **Not blocking** and repeat; normal resolution should return.
+5. Verify Follow Schedule across schedule transitions, sleep/wake and network changes with a harmless test domain. If these fail, do not assume filtering is working.
 6. Test the applications you actually use, particularly browsers with Secure DNS. Browsers keep their own DNS cache (about a minute) and reuse open connections, so restart the browser or wait a minute after a mode or schedule change before judging the result.
 
 ## Operation and architecture
@@ -107,7 +107,7 @@ Ordinary browsing and corporate DNS continue using the system's usual resolver. 
 
 ## Uninstall
 
-For a clean removal, set mode to Paused and disable **Open at Login**, then quit the menu bar app.
+For a clean removal, click **Pause Blocking** and disable **Open at Login**, then quit the menu bar app.
 
 From the cloned directory:
 

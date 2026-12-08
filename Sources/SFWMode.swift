@@ -69,6 +69,62 @@ final class Model: ObservableObject {
         return status.active.isEmpty ? "eye.slash" : "eye.fill"
     }
 
+    struct ModeAction {
+        let mode: String
+        let title: String
+        let symbol: String
+        let help: String
+    }
+
+    static let modeActions = [
+        ModeAction(mode: "auto", title: "Follow Schedule", symbol: "calendar.badge.clock",
+                   help: "Block during your schedule or on a saved network."),
+        ModeAction(mode: "always", title: "Block Always", symbol: "eye.fill",
+                   help: "Block now and keep blocking, regardless of schedule or network."),
+        ModeAction(mode: "off", title: "Pause Blocking", symbol: "pause.fill",
+                   help: "Stop blocking until you switch back."),
+    ]
+
+    /// The service reports the mode it applied in `reason`; until that matches the saved mode, a switch is pending.
+    private var switching: Bool {
+        guard let status else { return false }
+        switch policy.mode {
+        case "off": return status.reason != "Paused"
+        case "always": return status.reason != "Always block"
+        default: return status.reason == "Paused" || status.reason == "Always block"
+        }
+    }
+
+    private var healthy: Bool {
+        guard let status else { return false }
+        return status.fresh && status.errors.isEmpty
+    }
+
+    var headline: String {
+        guard let status, status.fresh else { return "Service unavailable" }
+        if switching { return "Switching…" }
+        return status.active.isEmpty ? "Not blocking" : "Blocking \(status.active.count) domain(s)"
+    }
+
+    var detail: String {
+        guard let status, status.fresh else { return "Run install.sh, or wait for the service to start." }
+        if switching { return "Waiting for the service to apply your change." }
+        switch status.reason {
+        case "Paused": return "Paused until you switch back."
+        case "Always block": return "Always on, regardless of schedule or network."
+        case "Schedule": return "Following your schedule: within working hours."
+        case "Network": return "Following your schedule: on a saved network."
+        case "Schedule + Network": return "Following your schedule: within working hours, on a saved network."
+        case "Outside policy": return "Following your schedule: outside working hours, not on a saved network."
+        default: return status.reason
+        }
+    }
+
+    var stateColor: Color {
+        guard healthy else { return .orange }
+        return status?.active.isEmpty == false ? .accentColor : .secondary
+    }
+
     private func matches(_ value: String, _ expression: String) -> Bool {
         value.range(of: expression, options: .regularExpression) != nil
     }
@@ -153,15 +209,11 @@ struct Panel: View {
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: model.icon)
                     .font(.system(size: 27))
-                    .foregroundStyle(model.status?.fresh == true && model.status?.errors.isEmpty == true ? Color.accentColor : Color.orange)
+                    .foregroundStyle(model.stateColor)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("SFW Mode").font(.headline)
-                    if let status = model.status, status.fresh {
-                        Text("\(status.active.count) scoped resolver(s) · \(status.reason)")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text("Background service unavailable").font(.caption).foregroundStyle(.orange)
-                    }
+                    Text(model.headline).font(.headline)
+                    Text(model.detail).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
             }
@@ -171,11 +223,16 @@ struct Panel: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
-            Picker("Mode", selection: Binding(get: { model.policy.mode }, set: { model.changeMode($0) })) {
-                Text("Automatic").tag("auto")
-                Text("Always").tag("always")
-                Text("Paused").tag("off")
-            }.pickerStyle(.segmented).disabled(!model.installed)
+            // Offer only the two modes you can switch to, named after what they do.
+            HStack {
+                ForEach(Model.modeActions.filter { $0.mode != model.policy.mode }, id: \.mode) { action in
+                    Button { model.changeMode(action.mode) } label: {
+                        Label(action.title, systemImage: action.symbol).frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
+                    .help(action.help)
+                }
+            }.disabled(!model.installed)
 
             Divider()
             ScrollView {
@@ -236,7 +293,7 @@ struct Panel: View {
                     }
                     Button("Add Current Network", action: model.addNetwork)
                         .disabled(model.status?.fresh != true || model.status?.network == nil)
-                    Text("Automatic mode blocks when the schedule OR a saved gateway matches.")
+                    Text("Follow Schedule blocks when the schedule OR a saved gateway matches.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(.trailing, 2)
