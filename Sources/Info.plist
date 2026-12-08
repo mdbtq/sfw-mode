@@ -11,4 +11,6 @@
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSLocationUsageDescription</key><string>macOS only shows the Wi-Fi name to apps with Location Services access. SFW Mode uses it to name the networks you save, and never stores your location.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>macOS only shows the Wi-Fi name to apps with Location Services access. SFW Mode uses it to name the networks you save, and never stores your location.</string>
 </dict></plist>

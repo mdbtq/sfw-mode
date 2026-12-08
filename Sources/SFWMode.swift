@@ -1,6 +1,8 @@
 import SwiftUI
 import AppKit
 import ServiceManagement
+import CoreLocation
+import CoreWLAN
 
 struct Policy: Codable, Equatable {
     var mode = "auto"
@@ -9,9 +11,26 @@ struct Policy: Codable, Equatable {
     var end = "17:30"
     var scheduleEnabled = true
     var networks: [String] = []
+    /// Display names keyed by gateway fingerprint. Only the panel reads them; the daemon matches fingerprints.
+    var networkNames: [String: String] = [:]
     enum CodingKeys: String, CodingKey {
         case mode, days, start, end, networks
         case scheduleEnabled = "schedule_enabled"
+        case networkNames = "network_names"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try values.decode(String.self, forKey: .mode)
+        days = try values.decode([Int].self, forKey: .days)
+        start = try values.decode(String.self, forKey: .start)
+        end = try values.decode(String.self, forKey: .end)
+        scheduleEnabled = try values.decode(Bool.self, forKey: .scheduleEnabled)
+        networks = try values.decode([String].self, forKey: .networks)
+        // Policies saved before names existed have none.
+        networkNames = try values.decodeIfPresent([String: String].self, forKey: .networkNames) ?? [:]
     }
 }
 
@@ -34,6 +53,9 @@ final class Model: ObservableObject {
     @Published var message = ""
     @Published var loginEnabled = false
     @Published var installed = false
+    /// The current Wi-Fi name; macOS only reveals it once the app has Location Services access.
+    @Published var wifiName: String?
+    private let location = CLLocationManager()
     private var timer: Timer?
 
     init() {
@@ -59,6 +81,17 @@ final class Model: ObservableObject {
         let path = base.appendingPathComponent("status.json")
         status = try? JSONDecoder().decode(ServiceStatus.self, from: Data(contentsOf: path))
         loginEnabled = SMAppService.mainApp.status == .enabled
+        wifiName = CWWiFiClient.shared().interface()?.ssid()
+        // Name a network added before Location Services access was granted, once its Wi-Fi name is known.
+        if let wifiName, let network = status?.network, policy.networks.contains(network),
+           policy.networkNames[network, default: ""].isEmpty {
+            policy.networkNames[network] = wifiName
+        }
+    }
+
+    func name(of network: String) -> Binding<String> {
+        Binding(get: { self.policy.networkNames[network, default: ""] },
+                set: { self.policy.networkNames[network] = String($0.prefix(64)) })
     }
 
     var icon: String {
@@ -184,8 +217,12 @@ final class Model: ObservableObject {
 
     func addNetwork() {
         guard let status, status.fresh, let network = status.network else { return }
+        if location.authorizationStatus == .notDetermined {
+            location.requestWhenInUseAuthorization()
+        }
         if !policy.networks.contains(network) && policy.networks.count < 30 {
             policy.networks.append(network)
+            policy.networkNames[network] = wifiName ?? ""
         }
     }
 
@@ -279,14 +316,19 @@ struct Panel: View {
                     }
                     Divider()
                     Text("Networks").font(.subheadline.weight(.semibold))
-                    Text("Current: " + (model.status?.fresh == true ? (model.status?.network ?? "Unknown") : "Unknown"))
+                    Text("Current: " + [model.wifiName, model.status?.fresh == true ? (model.status?.network ?? "Unknown") : "Unknown"]
+                        .compactMap { $0 }.joined(separator: " · "))
                         .font(.caption.monospaced()).foregroundStyle(.secondary)
                     ForEach(model.policy.networks, id: \.self) { network in
                         HStack {
-                            Text(network).font(.caption.monospaced())
+                            VStack(alignment: .leading, spacing: 2) {
+                                TextField("Name, e.g. Office", text: model.name(of: network))
+                                Text(network).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            }
                             Spacer()
                             Button(role: .destructive) {
                                 model.policy.networks.removeAll { $0 == network }
+                                model.policy.networkNames[network] = nil
                             } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
                             .accessibilityLabel("Remove network")
                         }

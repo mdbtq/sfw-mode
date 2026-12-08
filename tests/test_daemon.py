@@ -63,6 +63,10 @@ class Policies(unittest.TestCase):
         self.assertTrue(d.schedule_active(c, dt.datetime(2026, 12, 12, 1, 0)))
         self.assertFalse(d.schedule_active(c, dt.datetime(2026, 12, 12, 22, 0)))
         self.assertFalse(d.schedule_active(c, dt.datetime(2026, 12, 12, 6, 0)))
+    def test_network_names_do_not_affect_matching(self):
+        # The panel stores display names beside the fingerprints; the daemon must accept and ignore them.
+        c = config(network_names={"192.168.1.1|aa:bb:cc:dd:ee:ff": "Office"})
+        self.assertTrue(d.desired(c, dt.datetime(2026, 12, 12), "192.168.1.1|aa:bb:cc:dd:ee:ff")[0])
     def test_network_or_schedule(self):
         c = config()
         self.assertTrue(d.desired(c, dt.datetime(2026, 12, 12), c["networks"][0])[0])
