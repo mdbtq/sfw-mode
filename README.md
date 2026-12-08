@@ -43,7 +43,7 @@ Run the install script as your ordinary macOS user, not as root. It compiles Swi
 
 The installer uses the root-owned Apple CLT Python interpreter, not your Homebrew or virtualenv Python. If you only have full Xcode installed and lack separate CLT Python, install the Command Line Tools first. Re-running installation for the same account preserves the existing policy and domain list; it replaces the app and service. Upgrading from 0.1 moves the domains from the policy into `domains.txt`. A single local account controls the machine-wide policy.
 
-Click the shield in the menu bar, click **Edit Domains…** to add domains (see below), choose days and time, optionally add the current network, and click **Save Policy**. Switch modes directly using the segmented control. Changes are evaluated on the daemon's next polling cycle (normally several seconds). Enable **Open at Login** if desired. Quitting only closes the UI.
+Click the eye in the menu bar, click **Edit Domains…** to add domains (see below), choose days and time, optionally add the current network, and click **Save Policy**. Switch modes directly using the segmented control. Changes are evaluated on the daemon's next polling cycle (normally several seconds). Enable **Open at Login** if desired. Quitting only closes the UI.
 
 ## Blocked domains file
 

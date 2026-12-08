@@ -63,9 +63,10 @@ final class Model: ObservableObject {
 
     var icon: String {
         guard let status, status.fresh, status.errors.isEmpty else {
-            return "exclamationmark.shield"
+            return "eye.trianglebadge.exclamationmark"
         }
-        return status.active.isEmpty ? "shield" : "shield.lefthalf.filled"
+        // The eye is shut while nothing is blocked and wide open while SFW Mode is watching.
+        return status.active.isEmpty ? "eye.slash" : "eye.fill"
     }
 
     private func matches(_ value: String, _ expression: String) -> Bool {
